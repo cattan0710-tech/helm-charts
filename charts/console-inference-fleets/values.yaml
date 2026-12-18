@@ -1,0 +1,98 @@
+registration:
+  active: true
+
+image:
+  # This copy of the chart is published through modelsphere/helm-charts, so it defaults to Docker Hub.
+  repository: 4pdosc/fleetd
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+replicas: 1
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+console:
+  namespace: ""
+  podLabels:
+    app.kubernetes.io/name: console
+    app.kubernetes.io/instance: console
+
+inferenceFleets:
+  namespace: llm-route
+  # Set true to have this chart create inferenceFleets.namespace when it does not yet exist.
+  createNamespace: false
+  defaultTarget: ""
+  swissBackend: swiss
+  gateway:
+    namespace: ""
+    authConsumers: null
+    upstreamAuthSecretRef: ""
+  targets: []
+  # Associate one Fleet target with the Console authorization site.
+  # For deletion also set url and cleanupTokenSecret.name.
+  consoleAccess: {}
+  rbac:
+    create: true
+    allowCreate: true
+    allowShutdown: true
+    allowDelete: true
+    # Opt-in: deleting empty managed member namespaces requires automatic member authorization
+    # (autoAuthorizeMembers=true and allowCreate=true) and cluster-wide namespace/ClusterRole
+    # permissions on the member-access controller. Keep false by default for least privilege.
+    allowNamespaceCleanup: false
+    # Authorize newly created member namespaces through a separate controller.
+    autoAuthorizeMembers: true
+    # Guard member-access controller RBAC with Kubernetes ValidatingAdmissionPolicy:
+    # - "auto" (default): render when Kubernetes >= 1.30 exposes admissionregistration.k8s.io/v1
+    #   ValidatingAdmissionPolicy, and skip cleanly on older clusters.
+    # - true: always render ValidatingAdmissionPolicy resources.
+    # - false: opt out of rendering ValidatingAdmissionPolicy resources.
+    validatingAdmissionPolicy: auto
+    # Optional grants for existing, unmanaged member namespaces.
+    memberNamespaces: []
+    # Explicit list grants mirrored into manual memberNamespaces Roles (omits core secrets).
+    namespaceCleanupResources:
+      - apiGroup: ""
+        resources: [pods, services, endpoints, configmaps, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]
+      - apiGroup: apps
+        resources: [deployments, replicasets, statefulsets, daemonsets, controllerrevisions]
+      - apiGroup: batch
+        resources: [jobs, cronjobs]
+      - apiGroup: autoscaling
+        resources: [horizontalpodautoscalers]
+      - apiGroup: networking.k8s.io
+        resources: [ingresses, networkpolicies]
+      - apiGroup: policy
+        resources: [poddisruptionbudgets]
+      - apiGroup: discovery.k8s.io
+        resources: [endpointslices]
+      - apiGroup: coordination.k8s.io
+        resources: [leases]
+      - apiGroup: rbac.authorization.k8s.io
+        resources: [roles, rolebindings]
+      - apiGroup: routing.modelsphere.dev
+        resources: [modelroutes, modelfleets]
+      - apiGroup: serving.modelsphere.dev
+        resources: [llmservices]
+
+operations:
+  namespace: ""
+  owner: ""
+
+iam:
+  create: true
+
+# Fallback for direct Helm installs. The plugin CLI supplies the default
+# Swiss endpoint and local Secret reference via consumed.
+swiss:
+  endpoint: ""
+  apiKeyRef: ""
+  apiKeyKey: proxyKey
+consumed: {}
+# Extra or explicitly configured Swiss backends, keyed by their Console IAM name.
+backends: []
+
+# Optional Prometheus endpoint for 24h inference request volume trends on the overview page.
+prometheus:
+  url: ""
