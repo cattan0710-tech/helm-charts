@@ -46,7 +46,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and $f.name $f.namespace -}}
 {{- $sec := lookup "v1" "Secret" $f.namespace $f.name -}}
 {{- if and $sec $sec.data (hasKey $sec.data $f.passwordKey) -}}
-{{- $host := $f.host | default (printf "%s.%s.svc.cluster.local" $f.name $f.namespace) -}}
+{{- $host := include "minimax-h3.databaseHost" . -}}
 {{- /* Escaped: a generated password may hold @ : / # %, which would otherwise split the URL. */ -}}
 {{- $user := urlquery $f.user | replace "+" "%20" -}}
 {{- $pass := urlquery (index $sec.data $f.passwordKey | b64dec) | replace "+" "%20" -}}
@@ -87,9 +87,63 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+  The host the DSN points at: fromSecret.host, else the cluster's PgBouncer Pooler
+  (<cluster>-pooler-rw.<namespace>), which the modelsphere installer applies with the
+  CloudNativePG cluster. Derived rather than written out in values.yaml so that overriding
+  fromSecret.namespace or fromSecret.cluster moves the host with them -- a host left pointing at
+  another namespace's Pooler would read the password and create the Database in one cluster while
+  connecting to a different one. Without a cluster name there is no Pooler to name, so it falls
+  back to the Service that fromSecret.name is named after.
+*/}}
+{{- define "minimax-h3.databaseHost" -}}
+{{- $f := .Values.database.fromSecret -}}
+{{- if $f.host -}}
+{{- $f.host -}}
+{{- else if $f.cluster -}}
+{{- printf "%s-pooler-rw.%s.svc.cluster.local" $f.cluster $f.namespace -}}
+{{- else -}}
+{{- printf "%s.%s.svc.cluster.local" $f.name $f.namespace -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+  The default <name>.<namespace> host, in any spelling in-cluster DNS resolves
+  to that same Service: with .svc, with .svc.cluster.local, or with neither.
+*/}}
+{{- define "minimax-h3.defaultHostPattern" -}}
+{{- $f := .Values.database.fromSecret -}}
+{{- printf "^%s\\.%s(\\.svc(\\.cluster\\.local)?)?$" (regexQuoteMeta $f.name) (regexQuoteMeta $f.namespace) -}}
+{{- end -}}
+
+{{/*
+  This cluster's own Services: CloudNativePG's <cluster>-{rw,ro,r} and a Pooler
+  <cluster>-pooler-*. The suffixes are listed rather than matching <cluster>-*
+  so that a different cluster whose name starts with this one (cnpg-archive
+  next to cnpg) is not taken for it. A Pooler under some other name is simply
+  not recognised: the release then gets its own database, as it did before.
+
+  The DNS suffix is optional for the same reason as above. A host written
+  cnpg-pooler-rw.middleware is the very Service cnpg-pooler-rw.middleware
+  .svc.cluster.local names, and treating the short spelling as a different
+  PostgreSQL is what this whole helper exists to prevent: the release would
+  silently come up on a new, empty database.
+*/}}
+{{- define "minimax-h3.clusterHostPattern" -}}
+{{- $f := .Values.database.fromSecret -}}
+{{- printf "^%s-(rw|ro|r|pooler-[a-z0-9-]+)\\.%s(\\.svc(\\.cluster\\.local)?)?$" (regexQuoteMeta $f.cluster) (regexQuoteMeta $f.namespace) -}}
+{{- end -}}
+
+{{/*
   The database named in this release's own DSN Secret (database.create), when
-  that DSN points at the fromSecret host; empty otherwise, and always empty in a
-  plain render (lookup needs a live cluster).
+  that DSN and the DSN now being rendered are on the same PostgreSQL; empty
+  otherwise, and always empty in a plain render (lookup needs a live cluster).
+
+  Carried over when the old host and the new one are the same, or when BOTH are
+  this cluster's (see clusterHostPattern). Both sides matter: switching between
+  cnpg-rw and the Pooler must keep the release on its database, while moving it
+  to a different PostgreSQL must not take the old database name along -- that
+  name means nothing there, and the release would silently use a foreign
+  database or fail. Moving away gives the release its own database, as before.
 */}}
 {{- define "minimax-h3.priorDatabaseName" -}}
 {{- $f := .Values.database.fromSecret -}}
@@ -97,8 +151,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $sec := lookup "v1" "Secret" .Release.Namespace (include "minimax-h3.dbSecretName" .) -}}
 {{- if and $sec $sec.data (hasKey $sec.data "url") -}}
 {{- $u := urlParse (index $sec.data "url" | b64dec) -}}
-{{- $host := $f.host | default (printf "%s.%s.svc.cluster.local" $f.name $f.namespace) -}}
-{{- if eq (regexReplaceAll ":[0-9]+$" $u.host "") $host -}}
+{{- /* One spelling: DNS is case-insensitive and a trailing dot is the same name. */ -}}
+{{- $prior := regexReplaceAll ":[0-9]+$" $u.host "" | lower | trimSuffix "." -}}
+{{- $target := include "minimax-h3.databaseHost" . | lower | trimSuffix "." -}}
+{{- $re := include "minimax-h3.clusterHostPattern" . -}}
+{{- $defRe := include "minimax-h3.defaultHostPattern" . -}}
+{{- $priorHere := or (regexMatch $defRe $prior) (and $f.cluster (regexMatch $re $prior)) -}}
+{{- $targetHere := or (regexMatch $defRe $target) (and $f.cluster (regexMatch $re $target)) -}}
+{{- if or (eq $prior $target) (and $priorHere $targetHere) -}}
 {{- trimPrefix "/" $u.path -}}
 {{- end -}}
 {{- end -}}
